@@ -561,7 +561,7 @@ store_var (int var_name)
 	case 3:
 	  if (toobig)
 	    {
-	      temp = -1;
+	      n_history = -1;  /* invariant:  n_history shall never be < -1 */
 	      rt_warn ("history too large, set to unlimited");
 	      UNLIMIT_HISTORY;
 	    }
@@ -723,7 +723,7 @@ decr_var (int var_name)
 	HISTORY_SIZE(n_history);
       else
 	{
-	  n_history = -1;
+	  n_history = -1;  /* invariant:  n_history shall never be < -1 */
 	  rt_warn ("history is negative, set to unlimited");
 	  UNLIMIT_HISTORY;
 	}
@@ -800,14 +800,12 @@ incr_var (int var_name)
 #if defined(READLINE) || defined(LIBEDIT)
     case 3: /* history */
       n_history++;
-      if (n_history > 0)
-	HISTORY_SIZE(n_history);
-      else
-	{
-	  n_history = -1;
-	  rt_warn ("history set to unlimited");
-	  UNLIMIT_HISTORY;
-	}
+      /* invariant:  n_history shall never be less than -1.
+         Thus, an increment here must result in n_history > -1.
+         This check is paranoia.  */
+      if (n_history < 0)  /* if invariant was somehow violated... */
+        n_history = 0;    /* clamp to zero */
+      HISTORY_SIZE(n_history);
       break;	
 #endif
 

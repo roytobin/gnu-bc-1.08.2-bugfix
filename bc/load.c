@@ -36,6 +36,7 @@
 program_counter load_adr;
 char load_str;
 char load_const;
+static int remove_zero;  // a flag when TRUE -> still in the "remove leading zeros" state
 
 /* Initialize the load sequence. */
 void
@@ -46,6 +47,7 @@ init_load (void)
   load_adr.pc_addr = 0;
   load_str = FALSE;
   load_const = FALSE;
+  remove_zero = TRUE;
 }
 
 /* addbyte adds one BYTE to the current code segment. */
@@ -169,20 +171,27 @@ load_code (const char *code)
       else
 	if (load_const)
 	  {
-	    if (*str == '\n') 
+	    if (*str == '\n'  ||  *str == '\\') 
+	      str++;
+	    else if (*str == '0'  &&  remove_zero)
 	      str++;
 	    else
 	      {
 		if (*str == ':')
 		  {
 		    load_const = FALSE;
+		    remove_zero = TRUE;
 		    addbyte (*str++);
 		  }
 		else
 		  if (*str == '.')
-		    addbyte (*str++);
+		    {
+		      addbyte (*str++);
+		      remove_zero = FALSE;
+		    }
 		  else
                     {
+		      remove_zero = FALSE;
 		      if (*str > 'F' && (warn_not_std || std_only))
                         {
                           if (std_only)
@@ -309,6 +318,7 @@ load_code (const char *code)
 	      case 'K':  /* A constant.... may have an "F" in it. */
 		addbyte (*str);
 		load_const = TRUE;
+		remove_zero = TRUE;
 		break;
 
 	      case 'd':  /* Decrement. */

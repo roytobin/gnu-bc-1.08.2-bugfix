@@ -573,18 +573,41 @@ input_char (void)
 {
   int in_ch;
   
-  /* Get a character from the standard input for the read function. */
-  in_ch = getchar();
-
-  /* Check for a \ quoted newline. */
-  if (in_ch == '\\')
-    {
+  /* "6. The combination of a <backslash> character immediately followed
+     by a <newline>...shall be ignored as part of a multi-line NUMBER token."
+  */
+  while (1) {
+      /* Get a character from the standard input for the read function. */
       in_ch = getchar();
-      if (in_ch == '\n') {
-	  in_ch = getchar();
-	  out_col = 0;  /* Saw a new line */
-	}
-    }
+
+      /* Check for a \ quoted newline. */
+      if (in_ch == '\\') {
+          int peek = getchar();
+          if (peek == '\n') {
+              out_col = 0;  /* Saw a new line */
+              continue;
+          }
+          else if (peek == EOF)  // never "un get" a EOF
+              ;
+          else
+              ungetc(peek, stdin);
+
+          /* Two choices:  Allow loop to break with backslash (sitting in in_ch)
+             as a genuine character of the stream or continue the loop to read the
+             next character which means that non-line continuation backslashes are
+             silently elided as if they never existed in the stream.  The later
+             behavior is historic GNU bc although a strict interpretation of POSIX
+             would have backslash as a number *delimiter* for the read() function
+	     because backslash is not a legal character for a NUMBER token.
+            */
+          int strict_POSIX = FALSE;
+          if (strict_POSIX)
+              ;
+          else
+              continue;
+      }
+      break;
+  }
 
   /* Classify and preprocess the input character. */
   if (isdigit(in_ch))
@@ -595,7 +618,7 @@ input_char (void)
     return (in_ch + 10 - 'a');
   if (in_ch == '.' || in_ch == '+' || in_ch == '-')
     return (in_ch);
-  if (in_ch == '~')
+  if (in_ch == EOF  ||  in_ch == '~')
     return (':');
   if (in_ch <= ' ')
     return ('~');
@@ -611,7 +634,9 @@ input_char (void)
 void
 push_constant (int (*in_char)(VOID), int conv_base)
 {
-  int digits;
+  int   seen_radix_point;
+  int   whole_digits;
+  int   fract_digits;
   bc_num build, temp, result, mult, divisor;
   int   in_ch, first_ch;
   char  negative;
@@ -641,49 +666,68 @@ push_constant (int (*in_char)(VOID), int conv_base)
 	in_ch = in_char();
       }
 
-  /* Check for the special case of a single digit. */
-  if (in_ch < 36)
-    {
-      first_ch = in_ch;
-      in_ch = in_char();
-      if (in_ch < 36 && first_ch >= conv_base)
-	first_ch = conv_base - 1;
-      bc_int2num (&build, (int) first_ch);
-    }
+  /* Remove leading zeros because special interpretation is done for
+     "single digit" numbers.  The historic flex scanner has 000A and A.
+     as being single digit because leading zeros and a trailing
+     radix point are removed.  */
 
-  /* Convert the integer part. */
-  while (in_ch < 36)
-    {
-      if (in_ch < 36 && in_ch >= conv_base) in_ch = conv_base-1;
-      bc_multiply (build, mult, &result, 0);
-      bc_int2num (&temp, (int) in_ch);
-      bc_add (result, temp, &build, 0);
+  while (in_ch == 0)    // digit '0' was preprocessed into an 'int' value of zero.
       in_ch = in_char();
-    }
-  if (in_ch == '.')
-    {
-      in_ch = in_char();
-      if (in_ch >= conv_base) in_ch = conv_base-1;
-      bc_free_num (&result);
-      bc_free_num (&temp);
-      divisor = bc_copy_num (_one_);
-      result = bc_copy_num (_zero_);
-      digits = 0;
-      while (in_ch < 36)
-	{
-	  bc_multiply (result, mult, &result, 0);
-	  bc_int2num (&temp, (int) in_ch);
-	  bc_add (result, temp, &result, 0);
-	  bc_multiply (divisor, mult, &divisor, 0);
-	  digits++;
-	  in_ch = in_char();
-	  if (in_ch < 36 && in_ch >= conv_base) in_ch = conv_base-1;
-	}
-      bc_divide (result, divisor, &result, digits);
-      bc_add (build, result, &build, 0);
-    }
-  
+
+  seen_radix_point = 0;
+  whole_digits = 0;
+  fract_digits = 0;
+  first_ch = 0;
+  while(1) {
+      if (in_ch == '.') {
+          if (seen_radix_point)  // a second radix point is improper
+              break;             // so we are done converting this number
+          else
+              ++seen_radix_point;
+      }
+      else if (in_ch >= 36)  // If a non-digit, eg. colon
+          break;             // then we are done converting this number
+      else if (!seen_radix_point) {  // Convert the integer part.
+          ++whole_digits;
+          if (whole_digits == 1) {
+              first_ch = in_ch;  // remember here for possible use in "final work" section
+              if (in_ch >= conv_base) in_ch = conv_base - 1;
+              bc_int2num(&build, in_ch);
+          }
+          else {
+              if (in_ch >= conv_base) in_ch = conv_base - 1;
+              bc_multiply(build, mult, &result, 0);
+              bc_int2num(&temp, in_ch);
+              bc_add(result, temp, &build, 0);
+          }
+      }
+      else { // Convert the fractional part.
+          ++fract_digits;
+          if (fract_digits == 1) {
+              bc_free_num (&result);
+              bc_free_num (&temp);
+              divisor = bc_copy_num (_one_);
+              result  = bc_copy_num (_zero_);
+          }
+          if (in_ch >= conv_base) in_ch = conv_base - 1;
+          bc_multiply(result, mult, &result, 0);
+          bc_int2num (&temp, in_ch);
+          bc_add (result, temp, &result, 0);
+          bc_multiply (divisor, mult, &divisor, 0);
+      }
+
+      in_ch = in_char();  // retrieve the next preprocessed character
+  }
+
   /* Final work.  */
+  if (whole_digits == 1  &&  fract_digits == 0) // if a single digit number
+      bc_int2num(&build, first_ch);   // then use the direct value of the first digit
+  else if (fract_digits > 0) {
+      bc_divide (result, divisor, &result, fract_digits);
+      bc_add (build, result, &build, 0);
+      bc_free_num(&divisor);
+  }
+
   if (negative)
     bc_sub (_zero_, build, &build, 0);
 
@@ -731,28 +775,29 @@ push_b10_const (program_counter *progctr)
   /* Get the first character again and move the progctr. */
   inchar = byte(progctr);
   
-  /* Secial cases of 0, 1, and A-F single inputs. */
+  /* Special cases of 0, 1, and A-Z single inputs. */
   if (kdigits == 1 && kscale == 0)
     {
       if (inchar == 0)
-	{
 	  push_copy (_zero_);
-	  inchar = byte(progctr);
-	  return;
-	}
-      if (inchar == 1) {
-      push_copy (_one_);
-      inchar = byte(progctr);
-      return;
-    }
-    if (inchar > 9)
-      {
-	bc_init_num (&build);
-	bc_int2num (&build, inchar);
-	push_num (build);
-	inchar = byte(progctr);
-	return;
-      }
+      else if (inchar == 1)
+          push_copy (_one_);
+      else
+        {
+	  bc_init_num (&build);
+	  bc_int2num (&build, inchar);
+	  push_num (build);
+        }
+
+       inchar = byte(progctr);
+
+       /* There may be a trailing radix point.  Regardless, consume
+           everything up to the colon that terminates this constant. */
+
+        while (inchar != ':')
+            inchar = byte(progctr);
+
+       return;
     }
 
   /* Build the new number. */

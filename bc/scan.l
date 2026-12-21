@@ -206,6 +206,8 @@ rl_input (char *buf, int *result, int max)
 DIGIT [0-9A-Z]
 LETTER [a-z]
 %s slcomment
+%x COMMENT
+%option noinput
 %%
 "#"		{
  		  if (!std_only)
@@ -279,27 +281,22 @@ limits return(Limits);
 "\n" { line_no++; return(ENDOFLINE); }
 \\\n {  line_no++;  /* ignore a "quoted" newline */ }
 [ \t]+  { /* ignore spaces and tabs */ }
-"/*"  {
-	int c;
+   /* Handle C style block comments, but don't match the entire block as
+      a single lexeme, for it may be large.  The alternative
+      character-by-character approach using input() encounters the ambiguity
+      of 0 being returned by modern flex's input() for both NUL and EOF.
+      Here instead a start condition is used where the maximum lexeme
+      matched (and discarded) is one line in size.  Advantages: fewer
+      lines of flex specification (7 v. 21) and using %option noinput
+      saves a little codespace.
+    */
+"/*"  BEGIN COMMENT;
+  <COMMENT>[^*\n]+   /* eat it */
+  <COMMENT>"*"       /* consume, eat it */
+  <COMMENT>"\n"      ++line_no;
+  <COMMENT><<EOF>>   {fprintf(stderr, "EOF encountered in a comment.\n"); BEGIN INITIAL;}
+  <COMMENT>"*/"      BEGIN INITIAL;  /* comment concluded nicely; no abrupt EOF */
 
-	for (;;)
-	  {
-	    while ( ((c=input()) != '*') && (c != EOF)) 
-	      /* eat it */
-	      if (c == '\n') line_no++;
-	    if (c == '*')
- 	      {
-		while ( (c=input()) == '*') /* eat it*/;
-		if (c == '/') break; /* at end of comment */
-		if (c == '\n') line_no++;
-	      }
-	    if (c == EOF)
-	      {
-		fprintf (stderr,"EOF encountered in a comment.\n");
-		break;
-	      }
-	  }
-      }
 [a-z][a-z0-9_]* { yylval.s_value = strcopyof(yytext); return(NAME); }
 \"[^\"]*\"  {
  	      const char *look;
@@ -314,45 +311,18 @@ limits return(Limits);
 	      return(STRING);
 	    }
 {DIGIT}({DIGIT}|\\\n)*("."({DIGIT}|\\\n)*)?|"."(\\\n)*{DIGIT}({DIGIT}|\\\n)* {
-	      char *src, *dst;
-	      int len;
-	      /* remove a trailing decimal point. */
-	      len = strlen(yytext);
-	      if (yytext[len-1] == '.')
-	        yytext[len-1] = 0;
-	      /* remove leading zeros. */
-	      src = yytext;
-	      dst = yytext;
-	      while (*src == '0') src++;
-	      if (*src == 0) src--;
-	      /* Copy strings removing the newlines. */
-	      while (*src != 0)
-		{
-	          if (*src == '\\')
-		    {
-		      src++; src++;
-		      line_no++;
-		    }
-		  if (*src == ',')
-		    {
-		      src++;
-		      ct_warn("Commas in numbers");
-		    }		    
-		  else
-		    *dst++ = *src++;
-	        }
-	      *dst = 0;
 	      yylval.s_value = strcopyof(yytext); 
 	      return(NUMBER);
 	    }
 .       {
 	  if (yytext[0] < ' ')
 	    yyerror ("illegal character: ^%c",yytext[0] + '@');
+	  else if (yytext[0] > '~')
+	    yyerror ("illegal character: \\%03o", (int) yytext[0]);
+	  else if (yytext[0] == '"')
+	    yyerror ("illegal character: %s unterminated string", yytext);
 	  else
-	    if (yytext[0] > '~')
-	      yyerror ("illegal character: \\%03o", (int) yytext[0]);
-	    else
-	      yyerror ("illegal character: %s",yytext);
+	    yyerror ("illegal character: %s",yytext);
 	}
 %%
 
